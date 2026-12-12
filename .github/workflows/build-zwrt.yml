@@ -1,0 +1,79 @@
+name: Build Pure ZWRT (F7005MV3)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: 1. 释放云端磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: 2. 安装编译依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
+            gettext git libncurses-dev libssl-dev python3-setuptools rsync swig unzip zlib1g-dev \
+            file wget zstd curl cpio device-tree-compiler libelf-dev libglib2.0-dev libgmp-dev \
+            libltdl-dev libmpc-dev libmpfr-dev libpython3-dev libreadline-dev libtool ninja-build \
+            p7zip-full patch pkgconf python3 python3-pyelftools squashfs-tools texinfo xxd ccache
+
+      - name: 3. 拉取 fxfall/ZWRT 最新主线源码
+        run: |
+          git clone --depth=1 https://github.com/fxfall/ZWRT.git zwrt
+          cd zwrt
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: 4. 恢复源码包与 ccache 缓存
+        uses: actions/cache@v4
+        with:
+          path: |
+            zwrt/dl
+            zwrt/.ccache
+          key: zwrt-f7005mv3-${{ hashFiles('.github/workflows/build-zwrt.yml') }}
+          restore-keys: |
+            zwrt-f7005mv3-
+
+      - name: 5. 生成 F7005MV3 纯净版配置
+        working-directory: zwrt
+        run: |
+          cat << 'EOF' > .config
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y
+          CONFIG_TARGET_ROOTFS_INITRAMFS=y
+          CONFIG_CCACHE=y
+          CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
+          CONFIG_PACKAGE_luci-app-ttyd=y
+          CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y
+          CONFIG_PACKAGE_openssh-sftp-server=y
+          EOF
+          make defconfig
+
+      - name: 6. 下载依赖源码包（含坏包自检重试）
+        working-directory: zwrt
+        run: |
+          make download -j8
+          find dl -size -1024c -exec rm -f {} \;
+          make download -j8
+
+      - name: 7. 编译固件
+        working-directory: zwrt
+        run: |
+          make -j$(nproc) || make -j1 V=s
+
+      - name: 8. 整理并上传固件产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZWRT-F7005MV3-Pure
+          path: |
+            zwrt/bin/targets/zte/zx279133/*f7005mv3*
+            zwrt/bin/targets/zte/zx279133/sha256sums
+          retention-days: 14
